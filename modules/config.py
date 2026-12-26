@@ -520,12 +520,25 @@ default_ip_stop_ats = {}
 default_ip_weights = {}
 default_ip_types = {}
 
+def _is_safe_default_image_path(p) -> bool:
+    if p == 'None':
+        return True
+    if not isinstance(p, str) or not os.path.isfile(p):
+        return False
+    real_p = os.path.abspath(os.path.realpath(p))
+    allowed_roots = [os.path.abspath(os.path.realpath('.'))]
+    datadir = os.environ.get('DATADIR')
+    if datadir:
+        allowed_roots.append(os.path.abspath(os.path.realpath(datadir)))
+    return any(os.path.commonpath([root, real_p]) == root for root in allowed_roots)
+
+
 for image_count in range(default_controlnet_image_count):
     image_count += 1
     default_ip_images[image_count] = get_config_item_or_set_default(
         key=f'default_ip_image_{image_count}',
         default_value='None',
-        validator=lambda x: x == 'None' or isinstance(x, str) and os.path.exists(x),
+        validator=_is_safe_default_image_path,
         expected_type=str
     )
 

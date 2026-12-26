@@ -104,6 +104,18 @@ def requirements_met(requirements_file):
 
 def delete_folder_content(folder, prefix=None):
     result = True
+    real_folder = os.path.abspath(os.path.realpath(folder))
+    protected = {
+        os.path.abspath('/'),
+        os.path.abspath(os.path.expanduser('~')),
+        os.path.abspath(os.path.realpath(script_path)),
+    }
+    datadir = os.environ.get('DATADIR')
+    if datadir:
+        protected.add(os.path.abspath(os.path.realpath(datadir)))
+    if real_folder in protected:
+        print(f'{prefix}Refusing to delete protected directory: {real_folder}')
+        return False
 
     for filename in os.listdir(folder):
         file_path = os.path.join(folder, filename)

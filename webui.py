@@ -151,7 +151,7 @@ title = f'Fooocus {fooocus_version.version}'
 if isinstance(args_manager.args.preset, str):
     title += ' ' + args_manager.args.preset
 
-shared.gradio_root = gr.Blocks(title=title, head=javascript_html(), css=css_content(), fill_width=True).queue(max_size=64)
+shared.gradio_root = gr.Blocks(title=title, fill_width=True).queue(max_size=64)
 
 with shared.gradio_root:
     currentTask = gr.State(worker.AsyncTask(args=[]))
@@ -1135,6 +1135,15 @@ shared.gradio_root.launch(
         os.path.abspath('javascript'),
         os.path.abspath('sdxl_styles'),
     ],
-    blocked_paths=[constants.AUTH_FILENAME, os.path.abspath(constants.AUTH_FILENAME)],
+    blocked_paths=[
+        constants.AUTH_FILENAME,
+        os.path.abspath(constants.AUTH_FILENAME),
+        os.path.abspath('.git'),
+        modules.config.config_path,
+        modules.config.config_example_path,
+    ],
+    max_file_size="100mb",
+    head=javascript_html(),
+    css=css_content(),
     ssr_mode=False
 )

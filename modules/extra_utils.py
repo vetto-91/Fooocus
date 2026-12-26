@@ -13,6 +13,7 @@ def get_files_from_folder(folder_path, extensions=None, name_filter=None):
     if not os.path.isdir(folder_path):
         raise ValueError("Folder path is not a valid directory.")
 
+    folder_real = os.path.abspath(os.path.realpath(folder_path))
     filenames = []
 
     for root, _, files in os.walk(folder_path, topdown=False):
@@ -20,6 +21,9 @@ def get_files_from_folder(folder_path, extensions=None, name_filter=None):
         if relative_path == ".":
             relative_path = ""
         for filename in sorted(files, key=lambda s: s.casefold()):
+            full_candidate = os.path.abspath(os.path.realpath(os.path.join(root, filename)))
+            if os.path.commonpath([folder_real, full_candidate]) != folder_real:
+                continue
             _, file_extension = os.path.splitext(filename)
             if (extensions is None or file_extension.lower() in extensions) and (name_filter is None or name_filter in _):
                 path = os.path.join(relative_path, filename)

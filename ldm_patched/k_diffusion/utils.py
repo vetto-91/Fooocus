@@ -35,17 +35,16 @@ def n_params(module):
 
 
 def download_file(path, url, digest=None):
-    """Downloads a file if it does not exist, optionally checking its SHA-256 hash."""
+    """Downloads a file securely via modules.model_loader, optionally checking its SHA-256 hash."""
+    from modules.model_loader import load_file_from_url
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.exists():
-        with urllib.request.urlopen(url) as response, open(path, 'wb') as f:
-            shutil.copyfileobj(response, f)
-    if digest is not None:
-        file_digest = hashlib.sha256(open(path, 'rb').read()).hexdigest()
-        if digest != file_digest:
-            raise OSError(f'hash of {path} (url: {url}) failed to validate')
-    return path
+    downloaded = load_file_from_url(
+        url=url,
+        model_dir=str(path.parent),
+        file_name=path.name,
+        expected_sha256=digest,
+    )
+    return Path(downloaded)
 
 
 @contextmanager

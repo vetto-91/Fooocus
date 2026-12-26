@@ -12,6 +12,15 @@ _AUTH_LOCK = threading.Lock()
 _FAILED_ATTEMPTS: dict[str, list[float]] = {}
 _MAX_FAILED_ATTEMPTS = 10
 _RATE_WINDOW_SECONDS = 60.0
+_MAX_TRACKED_USERS = 1024
+
+
+def _prune_failed_attempts(now: float) -> None:
+    expired = [u for u, ts in _FAILED_ATTEMPTS.items() if not ts or (now - ts[-1]) >= _RATE_WINDOW_SECONDS]
+    for u in expired:
+        _FAILED_ATTEMPTS.pop(u, None)
+    while len(_FAILED_ATTEMPTS) >= _MAX_TRACKED_USERS:
+        _FAILED_ATTEMPTS.pop(next(iter(_FAILED_ATTEMPTS)), None)
 
 
 def _verify_password(password: str, stored: str) -> bool:
@@ -80,6 +89,8 @@ def check_auth(user, password):
         if ok:
             _FAILED_ATTEMPTS.pop(user, None)
         else:
+            if user not in _FAILED_ATTEMPTS and len(_FAILED_ATTEMPTS) >= _MAX_TRACKED_USERS:
+                _prune_failed_attempts(now)
             attempts = [t for t in _FAILED_ATTEMPTS.get(user, []) if now - t < _RATE_WINDOW_SECONDS]
             attempts.append(now)
             _FAILED_ATTEMPTS[user] = attempts

@@ -9,8 +9,75 @@ from modules.model_loader import load_file_from_url
 import numpy as np
 import supervision as sv
 import torch
+from transformers import PreTrainedModel
+from transformers.utils import ModelOutput
 from groundingdino.util.inference import Model
 from groundingdino.util.inference import load_model, preprocess_caption, get_phrases_from_posmap
+
+
+def _ensure_transformers5_compat():
+    if not hasattr(ModelOutput, "past_key_values"):
+        ModelOutput.past_key_values = property(lambda self: self.get("cache", self.get("past_key_values")))
+
+    if not hasattr(PreTrainedModel, "get_extended_attention_mask"):
+        def get_extended_attention_mask(self, attention_mask, input_shape, device=None, dtype=None):
+            if dtype is None:
+                dtype = self.dtype
+            if attention_mask.dim() == 3:
+                extended = attention_mask[:, None, :, :]
+            elif attention_mask.dim() == 2:
+                if getattr(self.config, "is_decoder", False):
+                    batch_size, seq_length = input_shape
+                    seq_ids = torch.arange(seq_length, device=attention_mask.device)
+                    causal_mask = seq_ids[None, None, :].repeat(batch_size, seq_length, 1) <= seq_ids[None, :, None]
+                    causal_mask = causal_mask.to(attention_mask.dtype)
+                    if causal_mask.shape[1] < attention_mask.shape[1]:
+                        prefix_seq_len = attention_mask.shape[1] - causal_mask.shape[1]
+                        causal_mask = torch.cat(
+                            [torch.ones((batch_size, seq_length, prefix_seq_len), device=attention_mask.device, dtype=causal_mask.dtype), causal_mask],
+                            dim=-1,
+                        )
+                    extended = causal_mask[:, None, :, :] * attention_mask[:, None, None, :]
+                else:
+                    extended = attention_mask[:, None, None, :]
+            else:
+                raise ValueError(f"Wrong shape for attention_mask ({attention_mask.shape})")
+            extended = extended.to(dtype=dtype)
+            return (1.0 - extended) * torch.finfo(dtype).min
+
+        PreTrainedModel.get_extended_attention_mask = get_extended_attention_mask
+
+    if not hasattr(PreTrainedModel, "invert_attention_mask"):
+        def invert_attention_mask(self, encoder_attention_mask):
+            if encoder_attention_mask.dim() == 3:
+                extended = encoder_attention_mask[:, None, :, :]
+            elif encoder_attention_mask.dim() == 2:
+                extended = encoder_attention_mask[:, None, None, :]
+            else:
+                raise ValueError(f"Wrong shape for encoder_attention_mask ({encoder_attention_mask.shape})")
+            extended = extended.to(dtype=self.dtype)
+            return (1.0 - extended) * torch.finfo(self.dtype).min
+
+        PreTrainedModel.invert_attention_mask = invert_attention_mask
+
+    if not hasattr(PreTrainedModel, "get_head_mask"):
+        def get_head_mask(self, head_mask, num_hidden_layers, is_attention_chunked=False):
+            if head_mask is not None:
+                if head_mask.dim() == 1:
+                    head_mask = head_mask.unsqueeze(0).unsqueeze(0).unsqueeze(-1).unsqueeze(-1)
+                    head_mask = head_mask.expand(num_hidden_layers, -1, -1, -1, -1)
+                elif head_mask.dim() == 2:
+                    head_mask = head_mask.unsqueeze(1).unsqueeze(-1).unsqueeze(-1)
+                if is_attention_chunked is True:
+                    head_mask = head_mask.unsqueeze(-1)
+            else:
+                head_mask = [None] * num_hidden_layers
+            return head_mask
+
+        PreTrainedModel.get_head_mask = get_head_mask
+
+
+_ensure_transformers5_compat()
 
 
 class GroundingDinoModel(Model):

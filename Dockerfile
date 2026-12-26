@@ -7,6 +7,7 @@ ENV DO_NOT_TRACK=1
 ENV CMDARGS="--listen --disable-analytics --disable-metadata"
 
 RUN apt-get update -y -o Acquire::Retries=3 && \
+	apt-get upgrade -y && \
 	apt-get install -y --no-install-recommends curl libgl1 libglib2.0-0 python3-pip python-is-python3 git && \
 	apt-get clean && \
 	rm -rf /var/lib/apt/lists/*

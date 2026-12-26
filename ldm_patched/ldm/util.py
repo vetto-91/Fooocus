@@ -79,8 +79,13 @@ def instantiate_from_config(config):
     return get_obj_from_str(config["target"])(**config.get("params", dict()))
 
 
+ALLOWED_DYNAMIC_MODULE_PREFIXES = ("ldm_patched.", "modules.", "extras.", "torch.")
+
+
 def get_obj_from_str(string, reload=False):
     module, cls = string.rsplit(".", 1)
+    if not module.startswith(ALLOWED_DYNAMIC_MODULE_PREFIXES):
+        raise ValueError(f"Blocked dynamic import from disallowed module namespace: {module}")
     if reload:
         module_imp = importlib.import_module(module)
         importlib.reload(module_imp)
