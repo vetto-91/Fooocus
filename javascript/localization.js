@@ -29,7 +29,7 @@ function getTranslation(text) {
         original_lines[text] = 1;
     }
 
-    var tl = localization[text];
+    var tl = Object.prototype.hasOwnProperty.call(localization, text) ? localization[text] : undefined;
     if (tl !== undefined) {
         translated_lines[tl] = 1;
     }
@@ -97,7 +97,10 @@ function localizeWholePage() {
         return gradioApp().getElementById(elem_id);
     }
 
-    for (var comp of window.gradio_config.components) {
+    var components = (window.gradio_config && Array.isArray(window.gradio_config.components))
+        ? window.gradio_config.components
+        : [];
+    for (var comp of components) {
         if (comp.props.webui_tooltip) {
             let e = elem(comp);
 
@@ -118,7 +121,7 @@ function localizeWholePage() {
     }
 }
 
-document.addEventListener("DOMContentLoaded", function() {
+function initFooocusLocalization() {
     if (!hasLocalization()) {
         return;
     }
@@ -150,4 +153,10 @@ document.addEventListener("DOMContentLoaded", function() {
             });
         })).observe(gradioApp(), {childList: true});
     }
-});
+}
+
+if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initFooocusLocalization);
+} else {
+    initFooocusLocalization();
+}

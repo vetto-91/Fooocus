@@ -28,7 +28,7 @@ def localization_js(filename):
 
     # current_translation = {k: 'XXX' for k in current_translation.keys()}  # use this to see if all texts are covered
 
-    safe_json = json.dumps(current_translation).replace('</', '<\\/')
+    safe_json = json.dumps(current_translation).replace('</', '<\\/').replace('<!--', '<\\!--')
     return f"window.localization = {safe_json}"
 
 

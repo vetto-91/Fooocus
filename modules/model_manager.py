@@ -1,4 +1,6 @@
+import contextlib
 import gc
+import html
 import json
 import os
 import shutil
@@ -8,9 +10,12 @@ import threading
 import args_manager
 import modules.config
 import modules.flags
-from modules.model_loader import load_file_from_url
+from modules.model_loader import is_allowed_model_url, load_file_from_url
 
 _DELETE_LOCK = threading.Lock()
+_INFERENCE_COND = threading.Condition(threading.Lock())
+_ACTIVE_INFERENCE_JOBS = 0
+_EXCLUSIVE_DELETE_ACTIVE = False
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PROTECTED_PREFIXES = ('/content/app/models.org',)
 
@@ -22,6 +27,7 @@ MODEL_EXTENSIONS = (
     '.bin',
     '.onnx',
     '.fooocus.patch',
+    '.corrupted',
 )
 
 _BUILTIN_KNOWN_URLS: dict[str, dict[str, str]] = {
@@ -83,6 +89,49 @@ _REMBG_AUTO_FILENAMES = {
 }
 
 
+@contextlib.contextmanager
+def inference_session():
+    """Shared reader lock held while worker or auxiliary GPU/CPU model tasks run."""
+    global _ACTIVE_INFERENCE_JOBS
+    with _INFERENCE_COND:
+        while _EXCLUSIVE_DELETE_ACTIVE:
+            _INFERENCE_COND.wait()
+        _ACTIVE_INFERENCE_JOBS += 1
+    try:
+        yield
+    finally:
+        with _INFERENCE_COND:
+            _ACTIVE_INFERENCE_JOBS = max(0, _ACTIVE_INFERENCE_JOBS - 1)
+            _INFERENCE_COND.notify_all()
+
+
+@contextlib.contextmanager
+def _try_exclusive_delete_lock():
+    """Non-blocking exclusive writer lock for safe model eviction + file deletion."""
+    global _EXCLUSIVE_DELETE_ACTIVE
+    worker_mod = sys.modules.get('modules.async_worker')
+    acquired = False
+    with _INFERENCE_COND:
+        queued = len(getattr(worker_mod, 'async_tasks', [])) if worker_mod is not None else 0
+        if not _EXCLUSIVE_DELETE_ACTIVE and _ACTIVE_INFERENCE_JOBS == 0 and queued == 0:
+            _EXCLUSIVE_DELETE_ACTIVE = True
+            acquired = True
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            with _INFERENCE_COND:
+                _EXCLUSIVE_DELETE_ACTIVE = False
+                _INFERENCE_COND.notify_all()
+
+
+def _escape_md_inline(text: str) -> str:
+    escaped = html.escape(str(text), quote=True)
+    for ch in ('`', '[', ']', '(', ')', '*', '_', '!', '|', '\\'):
+        escaped = escaped.replace(ch, f'&#{ord(ch)};')
+    return escaped
+
+
 def format_bytes(num_bytes: int) -> str:
     if num_bytes >= 1024 ** 3:
         return f'{num_bytes / (1024 ** 3):.2f} GB'
@@ -123,7 +172,7 @@ def get_known_download_urls() -> dict[str, dict[str, str]]:
             return
         bucket = registry.setdefault(cat, {})
         for fname, url in mapping.items():
-            if isinstance(fname, str) and isinstance(url, str) and url.startswith('https://'):
+            if isinstance(fname, str) and isinstance(url, str) and is_allowed_model_url(url):
                 bucket.setdefault(fname, url)
                 bucket.setdefault(os.path.basename(fname), url)
 
@@ -312,7 +361,12 @@ def get_model_choices_and_summary() -> tuple[str, list[tuple[str, str]]]:
 
     choices: list[tuple[str, str]] = []
     for item in items:
-        badge = '🔄 Auto-redownload' if item['auto_redownload'] else '⚠️ Locale / manuale'
+        if item['rel_path'].lower().endswith('.corrupted'):
+            badge = '⚠️ File corrotto / backup'
+        elif item['auto_redownload']:
+            badge = '🔄 Auto-redownload'
+        else:
+            badge = '⚠️ Locale / manuale'
         label = (
             f"[{item['category_label']}] {item['rel_path']} — "
             f"{format_bytes(item['size_bytes'])} ({badge})"
@@ -420,6 +474,17 @@ def _evict_loaded_models(deleted_realpaths: set[str], deleted_categories: set[st
         fc_mod.faceRestoreHelper = None
         evicted = True
 
+    censor_mod = sys.modules.get('extras.censor')
+    if censor_mod is not None and 'stable-diffusion-safety-checker.bin' in deleted_basenames:
+        fn = getattr(censor_mod, 'default_censor', None)
+        inst = getattr(fn, '__self__', None)
+        if inst is not None:
+            if hasattr(inst, 'safety_checker_model'):
+                inst.safety_checker_model = None
+            if hasattr(inst, 'clip_image_processor'):
+                inst.clip_image_processor = None
+            evicted = True
+
     if evicted:
         mm = sys.modules.get('ldm_patched.modules.model_management')
         if mm is not None:
@@ -479,9 +544,7 @@ def delete_selected_models(
     confirmed: bool,
     is_generating: bool = False,
 ) -> tuple[bool, str, int]:
-    worker_mod = sys.modules.get('modules.async_worker')
-    active_queue = bool(worker_mod is not None and len(getattr(worker_mod, 'async_tasks', [])) > 0)
-    if is_generating or active_queue:
+    if is_generating:
         return (
             False,
             '⚠️ **Eliminazione bloccata:** attendi il termine della generazione in corso (oppure premi *Stop*).',
@@ -499,70 +562,79 @@ def delete_selected_models(
         )
 
     with _DELETE_LOCK:
-        categories = get_managed_categories()
-        targets: list[tuple[str, str]] = []
-        errors: list[str] = []
+        with _try_exclusive_delete_lock() as can_proceed:
+            if not can_proceed:
+                return (
+                    False,
+                    '⚠️ **Eliminazione bloccata:** un\'operazione o generazione è attualmente in esecuzione sul server. Attendi il completamento.',
+                    0,
+                )
 
-        for key in selected_keys:
-            try:
-                cat, target_real = _resolve_validated_key(key, categories)
-                if os.path.isfile(target_real):
-                    targets.append((cat, target_real))
-                else:
-                    errors.append(f'`{os.path.basename(target_real)}` (già rimosso)')
-            except ValueError as exc:
-                print(f'[ModelManager] Blocked invalid delete request: {exc}')
-                errors.append('chiave non valida bloccata')
+            categories = get_managed_categories()
+            targets: list[tuple[str, str]] = []
+            errors: list[str] = []
 
-        if not targets:
-            msg = 'ℹ️ Nessun file eliminabile trovato.'
+            for key in selected_keys:
+                try:
+                    cat, target_real = _resolve_validated_key(key, categories)
+                    if os.path.isfile(target_real):
+                        targets.append((cat, target_real))
+                    else:
+                        errors.append(f'`{_escape_md_inline(os.path.basename(target_real))}` (già rimosso)')
+                except ValueError as exc:
+                    print(f'[ModelManager] Blocked invalid delete request: {exc}')
+                    errors.append('chiave non valida bloccata')
+
+            if not targets:
+                msg = 'ℹ️ Nessun file eliminabile trovato.'
+                if errors:
+                    msg += ' Dettagli: ' + ', '.join(errors)
+                return False, msg, 0
+
+            target_realpaths = {t[1] for t in targets}
+            target_categories = {t[0] for t in targets}
+            _evict_loaded_models(target_realpaths, target_categories)
+
+            freed_bytes = 0
+            deleted_names: list[str] = []
+            cache_dirty = False
+            hc_mod = sys.modules.get('modules.hash_cache')
+
+            for _cat, target_real in targets:
+                try:
+                    fsize = os.path.getsize(target_real)
+                    os.remove(target_real)
+                    freed_bytes += fsize
+                    deleted_names.append(_escape_md_inline(os.path.basename(target_real)))
+                    print(f'[ModelManager] Deleted model file: {target_real} ({format_bytes(fsize)})')
+                    if hc_mod is not None:
+                        with hc_mod.hash_cache_lock:
+                            for cached_path in list(hc_mod.hash_cache.keys()):
+                                if os.path.abspath(os.path.realpath(cached_path)) == target_real or cached_path == target_real:
+                                    hc_mod.hash_cache.pop(cached_path, None)
+                                    cache_dirty = True
+                except OSError as exc:
+                    print(f'[ModelManager] Failed to delete {target_real}: {exc}')
+                    safe_err = _escape_md_inline(exc.strerror or str(exc))
+                    errors.append(f'`{_escape_md_inline(os.path.basename(target_real))}` ({safe_err})')
+
+            if cache_dirty and hc_mod is not None:
+                with hc_mod.hash_cache_lock:
+                    hc_mod.save_cache_to_file()
+
+            modules.config.update_files()
+
+            if not deleted_names:
+                return False, '❌ Impossibile eliminare i file selezionati: ' + ', '.join(errors), 0
+
+            names_preview = ', '.join(f'`{n}`' for n in deleted_names[:6])
+            if len(deleted_names) > 6:
+                names_preview += f' e altri {len(deleted_names) - 6}'
+
+            status = (
+                f'✅ **Eliminati {len(deleted_names)} modelli** — liberati **{format_bytes(freed_bytes)}** '
+                f'({names_preview}).'
+            )
             if errors:
-                msg += ' Dettagli: ' + ', '.join(errors)
-            return False, msg, 0
-
-        target_realpaths = {t[1] for t in targets}
-        target_categories = {t[0] for t in targets}
-        _evict_loaded_models(target_realpaths, target_categories)
-
-        freed_bytes = 0
-        deleted_names: list[str] = []
-        cache_dirty = False
-
-        hc_mod = sys.modules.get('modules.hash_cache')
-
-        for _cat, target_real in targets:
-            try:
-                fsize = os.path.getsize(target_real)
-                os.remove(target_real)
-                freed_bytes += fsize
-                deleted_names.append(os.path.basename(target_real))
-                print(f'[ModelManager] Deleted model file: {target_real} ({format_bytes(fsize)})')
-                if hc_mod is not None:
-                    with hc_mod.hash_cache_lock:
-                        for cached_path in list(hc_mod.hash_cache.keys()):
-                            if os.path.abspath(os.path.realpath(cached_path)) == target_real or cached_path == target_real:
-                                hc_mod.hash_cache.pop(cached_path, None)
-                                cache_dirty = True
-            except OSError as exc:
-                print(f'[ModelManager] Failed to delete {target_real}: {exc}')
-                errors.append(f'`{os.path.basename(target_real)}` ({exc.strerror or exc})')
-
-        if cache_dirty and hc_mod is not None:
-            hc_mod.save_cache_to_file()
-
-        modules.config.update_files()
-
-        if not deleted_names:
-            return False, '❌ Impossibile eliminare i file selezionati: ' + ', '.join(errors), 0
-
-        names_preview = ', '.join(f'`{n}`' for n in deleted_names[:6])
-        if len(deleted_names) > 6:
-            names_preview += f' e altri {len(deleted_names) - 6}'
-
-        status = (
-            f'✅ **Eliminati {len(deleted_names)} modelli** — liberati **{format_bytes(freed_bytes)}** '
-            f'({names_preview}).'
-        )
-        if errors:
-            status += ' Avvisi: ' + ', '.join(errors)
-        return True, status, freed_bytes
+                status += ' Avvisi: ' + ', '.join(errors)
+            return True, status, freed_bytes

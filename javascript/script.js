@@ -223,9 +223,11 @@ function initStylePreviewOverlay() {
         const originalText = span.getAttribute("data-original-text");
         const name = (originalText || span.textContent || "").trim();
         if (!name) return;
+        const safeSlug = name.toLowerCase().replaceAll(" ", "_").replace(/[^a-z0-9_-]/g, "");
+        if (!safeSlug) return;
         overlay.style.backgroundImage = `url("${samplesPath.replace(
             "fooocus_v2",
-            name.toLowerCase().replaceAll(" ", "_")
+            safeSlug
         ).replaceAll("\\", "\\\\")}")`;
 
         tooltip.textContent = name;

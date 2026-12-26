@@ -23,8 +23,9 @@ from extras.inpaint_mask import SAMOptions
 from modules.sdxl_styles import legal_style_names
 from modules.private_logger import get_current_html_path
 from modules.ui_gradio_extensions import reload_javascript, javascript_html, css_content
-from modules.auth import auth_enabled, check_auth
+from modules.auth import auth_enabled, check_auth, get_auth_candidate_paths
 from modules.util import is_json, normalize_image_editor_value
+import modules.hash_cache
 
 def get_task(*args):
     args = list(args)
@@ -319,7 +320,8 @@ with shared.gradio_root:
                                             model_type=sam_model
                                         )
 
-                                    mask, _, _, _ = generate_mask_from_image(image, mask_model, extras, sam_options)
+                                    with model_manager.inference_session():
+                                        mask, _, _, _ = generate_mask_from_image(image, mask_model, extras, sam_options)
 
                                     if mask is None:
                                         return None
@@ -618,7 +620,7 @@ with shared.gradio_root:
                     if args_manager.args.disable_image_log:
                         return gr.update(value='')
 
-                    return gr.update(value=f'<a href="/gradio_api/file={get_current_html_path()}" target="_blank">\U0001F4DA History Log</a>')
+                    return gr.update(value=f'<a href="gradio_api/file={get_current_html_path()}" target="_blank">\U0001F4DA History Log</a>')
 
                 history_link = gr.HTML()
                 shared.gradio_root.load(update_history_link, outputs=history_link, queue=False, show_progress=False)
@@ -1035,10 +1037,11 @@ with shared.gradio_root:
                 lora_downloads = preset_prepared.get('lora_downloads', {})
                 vae_downloads = preset_prepared.get('vae_downloads', {})
 
-                preset_prepared['base_model'], preset_prepared['checkpoint_downloads'] = launch.download_models(
-                    default_model, previous_default_models, checkpoint_downloads, embeddings_downloads, lora_downloads,
-                    vae_downloads)
-                modules.config.update_files()
+                with model_manager.inference_session():
+                    preset_prepared['base_model'], preset_prepared['checkpoint_downloads'] = launch.download_models(
+                        default_model, previous_default_models, checkpoint_downloads, embeddings_downloads, lora_downloads,
+                        vae_downloads)
+                    modules.config.update_files()
 
                 if 'prompt' in preset_prepared and preset_prepared.get('prompt') == '':
                     del preset_prepared['prompt']
@@ -1208,15 +1211,16 @@ with shared.gradio_root:
             describe_prompts = []
             styles = set()
 
-            if flags.describe_type_photo in modes:
-                from extras.interrogate import default_interrogator as default_interrogator_photo
-                describe_prompts.append(default_interrogator_photo(img))
-                styles.update(["Fooocus V2", "Fooocus Enhance", "Fooocus Sharp"])
+            with model_manager.inference_session():
+                if flags.describe_type_photo in modes:
+                    from extras.interrogate import default_interrogator as default_interrogator_photo
+                    describe_prompts.append(default_interrogator_photo(img))
+                    styles.update(["Fooocus V2", "Fooocus Enhance", "Fooocus Sharp"])
 
-            if flags.describe_type_anime in modes:
-                from extras.wd14tagger import default_interrogator as default_interrogator_anime
-                describe_prompts.append(default_interrogator_anime(img))
-                styles.update(["Fooocus V2", "Fooocus Masterpiece"])
+                if flags.describe_type_anime in modes:
+                    from extras.wd14tagger import default_interrogator as default_interrogator_anime
+                    describe_prompts.append(default_interrogator_anime(img))
+                    styles.update(["Fooocus V2", "Fooocus Masterpiece"])
 
             if len(styles) == 0 or not apply_styles:
                 styles = gr.update()
@@ -1260,24 +1264,43 @@ def dump_default_english_config():
 
 # dump_default_english_config()
 
+if (args_manager.args.share or args_manager.args.listen) and not auth_enabled:
+    print(
+        '[Security Notice] Fooocus is listening on a network interface without local auth.json enabled. '
+        'Ensure access is restricted to trusted LAN / authenticated reverse proxy, or place auth.json in DATADIR.'
+    )
+
+_allowed_paths = [
+    os.path.abspath('javascript'),
+    os.path.abspath('sdxl_styles'),
+]
+if not args_manager.args.disable_image_log:
+    _allowed_paths.insert(0, modules.config.path_outputs)
+
+_blocked_paths = [
+    os.path.abspath('.git'),
+    modules.config.config_path,
+    modules.config.config_example_path,
+    modules.hash_cache.hash_cache_filename,
+    os.path.abspath(modules.hash_cache.hash_cache_filename),
+    style_sorter.sorted_styles_filename,
+    os.path.abspath(style_sorter.sorted_styles_filename),
+    os.path.abspath('user_path_config.txt'),
+    os.path.abspath('user_path_config-deprecated.txt'),
+]
+for _auth_path in get_auth_candidate_paths():
+    _blocked_paths.append(_auth_path)
+    _blocked_paths.append(os.path.abspath(_auth_path))
+
 shared.gradio_root.launch(
     inbrowser=args_manager.args.in_browser,
     server_name=args_manager.args.listen,
     server_port=args_manager.args.port,
     share=args_manager.args.share,
     auth=check_auth if (args_manager.args.share or args_manager.args.listen) and auth_enabled else None,
-    allowed_paths=[
-        modules.config.path_outputs,
-        os.path.abspath('javascript'),
-        os.path.abspath('sdxl_styles'),
-    ],
-    blocked_paths=[
-        constants.AUTH_FILENAME,
-        os.path.abspath(constants.AUTH_FILENAME),
-        os.path.abspath('.git'),
-        modules.config.config_path,
-        modules.config.config_example_path,
-    ],
+    allowed_paths=_allowed_paths,
+    blocked_paths=_blocked_paths,
+    show_error=False,
     max_file_size="100mb",
     head=javascript_html(),
     css=css_content(),

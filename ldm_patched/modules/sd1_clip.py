@@ -314,6 +314,17 @@ def load_embed(embedding_name, embedding_directory, embedding_size, embed_key=No
             break
 
     if valid_file is None:
+        try:
+            from modules.model_manager import ensure_model_available
+            for candidate_name in (embedding_name, f'{embedding_name}.safetensors', f'{embedding_name}.pt', f'{embedding_name}.bin'):
+                dl = ensure_model_available(candidate_name, 'embeddings')
+                if dl and os.path.isfile(dl):
+                    valid_file = dl
+                    break
+        except Exception:
+            pass
+
+    if valid_file is None:
         return None
 
     embed_path = valid_file
@@ -325,13 +336,10 @@ def load_embed(embedding_name, embedding_directory, embedding_size, embed_key=No
             import safetensors.torch
             embed = safetensors.torch.load_file(embed_path, device="cpu")
         else:
-            if 'weights_only' in torch.load.__code__.co_varnames:
-                try:
-                    embed = torch.load(embed_path, weights_only=True, map_location="cpu")
-                except:
-                    embed_out = safe_load_embed_zip(embed_path)
-            else:
-                embed = torch.load(embed_path, map_location="cpu", weights_only=True)
+            try:
+                embed = torch.load(embed_path, weights_only=True, map_location="cpu")
+            except Exception:
+                embed_out = safe_load_embed_zip(embed_path)
     except Exception as e:
         print(traceback.format_exc())
         print()

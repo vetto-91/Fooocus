@@ -12,8 +12,8 @@ script_path = os.path.dirname(modules_path)
 
 def webpath(fn):
     abs_fn = os.path.abspath(fn)
-    mtime = os.path.getmtime(abs_fn) if os.path.exists(abs_fn) else 0
-    return f'/gradio_api/file={abs_fn}?{mtime}'
+    mtime = int(os.path.getmtime(abs_fn)) if os.path.exists(abs_fn) else 0
+    return f'gradio_api/file={abs_fn}?{mtime}'
 
 
 def javascript_html():
@@ -34,7 +34,7 @@ def javascript_html():
     head += f'<meta name="samples-path" content="{samples_path}">\n'
 
     if args_manager.args.theme:
-        safe_theme = json.dumps(str(args_manager.args.theme)).replace('</', '<\\/')
+        safe_theme = json.dumps(str(args_manager.args.theme)).replace('</', '<\\/').replace('<!--', '<\\!--')
         head += f'<script type="text/javascript">set_theme({safe_theme});</script>\n'
 
     return head

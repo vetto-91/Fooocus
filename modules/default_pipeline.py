@@ -278,12 +278,25 @@ def refresh_everything(refiner_model_name, base_model_name, loras,
     return
 
 
-refresh_everything(
-    refiner_model_name=modules.config.default_refiner_model_name,
-    base_model_name=modules.config.default_base_model_name,
-    loras=get_enabled_loras(modules.config.default_loras),
-    vae_name=modules.config.default_vae,
-)
+try:
+    refresh_everything(
+        refiner_model_name=modules.config.default_refiner_model_name,
+        base_model_name=modules.config.default_base_model_name,
+        loras=get_enabled_loras(modules.config.default_loras),
+        vae_name=modules.config.default_vae,
+    )
+except Exception as _startup_exc:
+    print(f'[Pipeline] Initial model preload skipped ({_startup_exc}); trying installed fallback or deferring to generation.')
+    if modules.config.model_filenames:
+        try:
+            refresh_everything(
+                refiner_model_name='None',
+                base_model_name=modules.config.model_filenames[0],
+                loras=[],
+                vae_name=modules.config.default_vae,
+            )
+        except Exception as _fallback_exc:
+            print(f'[Pipeline] Fallback preload deferred until generation: {_fallback_exc}')
 
 
 @torch.no_grad()

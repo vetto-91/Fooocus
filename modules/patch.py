@@ -1,4 +1,7 @@
+import functools
 import os
+import pickle
+import zipfile
 import torch
 import time
 import math
@@ -451,6 +454,28 @@ def patched_load_models_gpu(*args, **kwargs):
     return y
 
 
+def _is_likely_corrupted_model_error(exc: Exception) -> bool:
+    if isinstance(exc, (pickle.UnpicklingError, FileNotFoundError, PermissionError, IsADirectoryError)):
+        return False
+    if isinstance(exc, (EOFError, zipfile.BadZipFile)):
+        return True
+    msg = str(exc)
+    if 'Can not safely load weights' in msg or 'Weights only load failed' in msg:
+        return False
+    corruption_markers = (
+        'PytorchStreamReader failed',
+        'unexpected EOF',
+        'HeaderTooLarge',
+        'HeaderTooSmall',
+        'SafetensorError',
+        'Error while deserializing header',
+        'incomplete metadata',
+        'invalid load key',
+        'truncated',
+    )
+    return any(marker in msg for marker in corruption_markers)
+
+
 def build_loaded(module, loader_name):
     original_loader_name = loader_name + '_origin'
 
@@ -459,27 +484,30 @@ def build_loaded(module, loader_name):
 
     original_loader = getattr(module, original_loader_name)
 
+    @functools.wraps(original_loader)
     def loader(*args, **kwargs):
-        result = None
         try:
-            result = original_loader(*args, **kwargs)
+            return original_loader(*args, **kwargs)
         except Exception as e:
-            result = None
             exp = str(e) + '\n'
-            for path in list(args) + list(kwargs.values()):
-                if isinstance(path, str):
-                    if os.path.exists(path):
-                        exp += f'File corrupted: {path} \n'
-                        corrupted_backup_file = path + '.corrupted'
-                        if os.path.exists(corrupted_backup_file):
-                            os.remove(corrupted_backup_file)
-                        os.replace(path, corrupted_backup_file)
-                        if os.path.exists(path):
-                            os.remove(path)
-                        exp += f'Fooocus has tried to move the corrupted file to {corrupted_backup_file} \n'
-                        exp += f'You may try again now and Fooocus will download models again. \n'
-            raise ValueError(exp)
-        return result
+            primary_path = args[0] if len(args) > 0 else kwargs.get('f', kwargs.get('filename'))
+            if (
+                isinstance(primary_path, str)
+                and os.path.isfile(primary_path)
+                and not os.path.islink(primary_path)
+                and _is_likely_corrupted_model_error(e)
+            ):
+                exp += f'File corrupted: {primary_path} \n'
+                corrupted_backup_file = primary_path + '.corrupted'
+                try:
+                    if os.path.exists(corrupted_backup_file):
+                        os.remove(corrupted_backup_file)
+                    os.replace(primary_path, corrupted_backup_file)
+                    exp += f'Fooocus has moved the corrupted file to {corrupted_backup_file} \n'
+                    exp += 'You may try again now and Fooocus will download models again. \n'
+                except OSError as move_err:
+                    exp += f'Could not move corrupted file ({move_err}). \n'
+            raise ValueError(exp) from e
 
     setattr(module, loader_name, loader)
     return

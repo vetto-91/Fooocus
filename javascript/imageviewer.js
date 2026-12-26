@@ -184,8 +184,8 @@ onAfterUiUpdate(function() {
     updateOnBackgroundChange();
 });
 
-document.addEventListener("DOMContentLoaded", function() {
-    //const modalFragment = document.createDocumentFragment();
+function initFooocusLightbox() {
+    if (document.getElementById("lightboxModal")) return;
     const modal = document.createElement('div');
     modal.onclick = closeModal;
     modal.id = "lightboxModal";
@@ -256,5 +256,10 @@ document.addEventListener("DOMContentLoaded", function() {
     }
 
     document.body.appendChild(modal);
+}
 
-});
+if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initFooocusLightbox);
+} else {
+    initFooocusLightbox();
+}

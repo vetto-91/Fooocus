@@ -1,6 +1,5 @@
+import io
 import pickle
-
-load = pickle.load
 
 SAFE_MODULES = {
     "collections": {"OrderedDict"},
@@ -33,3 +32,13 @@ class Unpickler(pickle.Unpickler):
         if module in SAFE_MODULES and name in SAFE_MODULES[module]:
             return super().find_class(module, name)
         raise pickle.UnpicklingError(f"Unsafe global '{module}.{name}' is forbidden during checkpoint loading.")
+
+
+def load(file_obj, **kwargs):
+    kwargs.pop("encoding", None)
+    return Unpickler(file_obj, **kwargs).load()
+
+
+def loads(data, **kwargs):
+    kwargs.pop("encoding", None)
+    return Unpickler(io.BytesIO(data), **kwargs).load()

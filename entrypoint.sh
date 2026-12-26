@@ -1,35 +1,43 @@
 #!/bin/bash
+set -euo pipefail
 
 ORIGINALDIR=/content/app
-# Use predefined DATADIR if it is defined
-[[ x"${DATADIR}" == "x" ]] && DATADIR=/content/data
+export DATADIR="${DATADIR:-/content/data}"
 
-# Make persistent dir from original dir
-function mklink () {
-	mkdir -p "$DATADIR/$1"
-	if [ ! -e "$ORIGINALDIR/$1" ] && [ ! -L "$ORIGINALDIR/$1" ]; then
-		ln -s "$DATADIR/$1" "$ORIGINALDIR/$1"
-	fi
-}
+mkdir -p "$DATADIR/models" "$DATADIR/outputs" "$DATADIR/cache"
 
-# Copy old files from import dir
-function import () {
-	(test -d "/import/$1" && cd "/import/$1" && cp -Rpn . "$DATADIR/$1/")
+# Copy non-symlink regular files safely without preserving untrusted host permissions/symlinks
+safe_copy_tree () {
+	local src="$1"
+	local dst="$2"
+	test -d "$src" || return 0
+	(
+		cd "$src"
+		find . -type d -exec mkdir -p "$dst/{}" \;
+		find . -type l -exec echo "[Entrypoint] Skipping symlink in import dir: {}" \;
+		find . -type f | while IFS= read -r relfile; do
+			if [ ! -e "$dst/$relfile" ]; then
+				cp --no-preserve=mode,ownership "$relfile" "$dst/$relfile"
+			fi
+		done
+	)
 }
 
 cd "$ORIGINALDIR"
 
-# models
-mklink models
-# Copy original files
-(cd "$ORIGINALDIR/models.org" && cp -Rpn . "$ORIGINALDIR/models/")
-# Import old files
-import models
+# Seed default directory structure into persistent volume
+safe_copy_tree "$ORIGINALDIR/models.org" "$DATADIR/models"
 
-# outputs
-mklink outputs
-# Import old files
-import outputs
+# Optional one-time import mounts
+safe_copy_tree "/import/models" "$DATADIR/models"
+safe_copy_tree "/import/outputs" "$DATADIR/outputs"
 
-# Start application
+if [ "$#" -eq 0 ] && [ -n "${CMDARGS:-}" ]; then
+	# Disable pathname globbing when splitting CMDARGS
+	set -f
+	# shellcheck disable=SC2086
+	set -- ${CMDARGS}
+	set +f
+fi
+
 exec python launch.py "$@"

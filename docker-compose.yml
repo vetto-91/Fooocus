@@ -20,6 +20,8 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 512
+    tmpfs:
+      - /tmp:size=2G,mode=1777,noexec,nosuid,nodev
     expose:
       - "7865"
     networks:

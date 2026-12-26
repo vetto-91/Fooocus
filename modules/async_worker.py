@@ -1462,23 +1462,28 @@ def worker():
         stop_processing(async_task, processing_start_time)
         return
 
+    from modules.model_manager import inference_session
+
     while True:
         time.sleep(0.01)
         if len(async_tasks) > 0:
-            task = async_tasks.pop(0)
+            with inference_session():
+                if len(async_tasks) == 0:
+                    continue
+                task = async_tasks.pop(0)
 
-            try:
-                handler(task)
-                if task.generate_image_grid:
-                    build_image_wall(task)
-                task.yields.append(['finish', task.results])
-                pipeline.prepare_text_encoder(async_call=True)
-            except:
-                traceback.print_exc()
-                task.yields.append(['finish', task.results])
-            finally:
-                if pid in modules.patch.patch_settings:
-                    del modules.patch.patch_settings[pid]
+                try:
+                    handler(task)
+                    if task.generate_image_grid:
+                        build_image_wall(task)
+                    task.yields.append(['finish', task.results])
+                    pipeline.prepare_text_encoder(async_call=True)
+                except:
+                    traceback.print_exc()
+                    task.yields.append(['finish', task.results])
+                finally:
+                    if pid in modules.patch.patch_settings:
+                        del modules.patch.patch_settings[pid]
     pass
 
 

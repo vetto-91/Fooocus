@@ -1,6 +1,6 @@
 [
     {
-        "user": "sitting-duck-1",
-        "pass": "very-bad-publicly-known-password-change-it"
+        "user": "change-me-admin",
+        "hash": "pbkdf2_sha256$600000$00112233445566778899aabbccddeeff$replace_with_pbkdf2_hmac_sha256_hex_digest"
     }
 ]

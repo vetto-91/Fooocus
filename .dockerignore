@@ -8,6 +8,7 @@ __pycache__
 *.backup
 *.corrupted
 *.partial
+*.part
 *.onnx
 sorted_styles.json
 /input

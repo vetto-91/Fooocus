@@ -159,8 +159,8 @@ let cancelGenerateForever = function() {
 })();
 //End example Context Menu Items
 
-document.onreadystatechange = function () {
-    if (document.readyState == "complete") {
-        addContextMenuEventListener();
-    }
-};
+if (document.readyState === "complete") {
+    addContextMenuEventListener();
+} else {
+    window.addEventListener("load", addContextMenuEventListener);
+}

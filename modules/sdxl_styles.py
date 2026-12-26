@@ -62,36 +62,37 @@ def apply_style(style, positive):
     return p.replace('{prompt}', positive).splitlines(), n.splitlines(), '{prompt}' in p
 
 
+_MAX_ARRAY_TOKENS = 64
+
+
 def get_words(arrays, total_mult, index):
-    if len(arrays) == 1:
-        return [arrays[0].split(',')[index]]
-    else:
-        words = arrays[0].split(',')
-        word = words[index % len(words)]
-        index -= index % len(words)
-        index /= len(words)
-        index = math.floor(index)
-        return [word] + get_words(arrays[1:], math.floor(total_mult / len(words)), index)
+    chosen = []
+    cur_index = int(index)
+    for arr in arrays:
+        words = arr.split(',')
+        n = max(1, len(words))
+        chosen.append(words[cur_index % n])
+        cur_index //= n
+    return chosen
 
 
 def apply_arrays(text, index):
     arrays = re.findall(r'\[\[(.*?)\]\]', text)
     if len(arrays) == 0:
         return text
+    arrays = arrays[:_MAX_ARRAY_TOKENS]
 
-    print(f'[Arrays] processing: {text}')
+    print(f'[Arrays] processing ({len(arrays)} token(s))')
     mult = 1
     for arr in arrays:
         words = arr.split(',')
-        mult *= len(words)
-    
-    index %= mult
-    chosen_words = get_words(arrays, mult, index)
-    
-    i = 0
-    for arr in arrays:
-        text = text.replace(f'[[{arr}]]', chosen_words[i], 1)   
-        i = i+1
-    
+        mult *= max(1, len(words))
+
+    cur_index = int(index) % mult
+    chosen_words = get_words(arrays, mult, cur_index)
+
+    for i, arr in enumerate(arrays):
+        text = text.replace(f'[[{arr}]]', chosen_words[i], 1)
+
     return text
 

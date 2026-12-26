@@ -5,6 +5,7 @@ import datetime
 import random
 import math
 import os
+os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", "64000000")
 import cv2
 import re
 from typing import List, Tuple, AnyStr, NamedTuple
@@ -13,6 +14,7 @@ import json
 import hashlib
 
 from PIL import Image
+Image.MAX_IMAGE_PIXELS = 64_000_000
 
 import modules.config
 import modules.sdxl_styles
@@ -29,7 +31,7 @@ HASH_SHA256_LENGTH = 10
 
 
 def erode_or_dilate(x, k):
-    k = int(k)
+    k = max(-64, min(int(k), 64))
     if k > 0:
         return cv2.dilate(x, kernel=np.ones(shape=(3, 3), dtype=np.uint8), iterations=k)
     if k < 0:
@@ -390,10 +392,12 @@ class PromptStyle(NamedTuple):
 
 
 def is_json(data: str) -> bool:
+    if not isinstance(data, str) or len(data) > 65536:
+        return False
     try:
         loaded_json = json.loads(data)
         assert isinstance(loaded_json, dict)
-    except (ValueError, AssertionError):
+    except (ValueError, AssertionError, TypeError):
         return False
     return True
 
@@ -512,35 +516,51 @@ def cleanup_prompt(prompt):
     return cleaned_prompt[:-2]
 
 
+_MAX_WILDCARD_PROMPT_CHARS = 32768
+_MAX_WILDCARDS_PER_PASS = 256
+
+
 def apply_wildcards(wildcard_text, rng, i, read_wildcards_in_order) -> str:
+    if not isinstance(wildcard_text, str):
+        return ''
+    if len(wildcard_text) > _MAX_WILDCARD_PROMPT_CHARS:
+        wildcard_text = wildcard_text[:_MAX_WILDCARD_PROMPT_CHARS]
+
+    words_cache: dict[str, list[str] | None] = {}
+    wildcards_root = os.path.abspath(os.path.realpath(modules.config.path_wildcards))
+
     for _ in range(modules.config.wildcards_max_bfs_depth):
         placeholders = re.findall(r'__([\w-]+)__', wildcard_text)
         if len(placeholders) == 0:
             return wildcard_text
 
-        print(f'[Wildcards] processing: {wildcard_text}')
-        for placeholder in placeholders:
-            try:
-                matches = [x for x in modules.config.wildcard_filenames if os.path.splitext(os.path.basename(x))[0] == placeholder]
-                wildcards_root = os.path.abspath(os.path.realpath(modules.config.path_wildcards))
-                wildcard_path = os.path.abspath(os.path.realpath(os.path.join(wildcards_root, matches[0])))
-                if os.path.commonpath([wildcards_root, wildcard_path]) != wildcards_root:
-                    raise ValueError(f"Blocked wildcard path outside path_wildcards: {matches[0]}")
-                with open(wildcard_path, encoding='utf-8') as f:
-                    words = f.read().splitlines()
-                words = [x for x in words if x != '']
-                assert len(words) > 0
-                if read_wildcards_in_order:
-                    wildcard_text = wildcard_text.replace(f'__{placeholder}__', words[i % len(words)], 1)
-                else:
-                    wildcard_text = wildcard_text.replace(f'__{placeholder}__', rng.choice(words), 1)
-            except:
+        for placeholder in placeholders[:_MAX_WILDCARDS_PER_PASS]:
+            if placeholder not in words_cache:
+                try:
+                    matches = [x for x in modules.config.wildcard_filenames if os.path.splitext(os.path.basename(x))[0] == placeholder]
+                    wildcard_path = os.path.abspath(os.path.realpath(os.path.join(wildcards_root, matches[0])))
+                    if os.path.commonpath([wildcards_root, wildcard_path]) != wildcards_root:
+                        raise ValueError(f"Blocked wildcard path outside path_wildcards: {matches[0]}")
+                    with open(wildcard_path, encoding='utf-8') as f:
+                        loaded_words = [x for x in f.read().splitlines() if x != '']
+                    words_cache[placeholder] = loaded_words if loaded_words else None
+                except Exception:
+                    words_cache[placeholder] = None
+
+            words = words_cache[placeholder]
+            if words:
+                replacement = words[i % len(words)] if read_wildcards_in_order else rng.choice(words)
+                wildcard_text = wildcard_text.replace(f'__{placeholder}__', replacement, 1)
+            else:
                 print(f'[Wildcards] Warning: {placeholder}.txt missing or empty. '
                       f'Using "{placeholder}" as a normal word.')
-                wildcard_text = wildcard_text.replace(f'__{placeholder}__', placeholder)
-            print(f'[Wildcards] {wildcard_text}')
+                wildcard_text = wildcard_text.replace(f'__{placeholder}__', placeholder, 1)
 
-    print(f'[Wildcards] BFS stack overflow. Current text: {wildcard_text}')
+            if len(wildcard_text) > _MAX_WILDCARD_PROMPT_CHARS:
+                wildcard_text = wildcard_text[:_MAX_WILDCARD_PROMPT_CHARS]
+                return wildcard_text
+
+    print('[Wildcards] BFS depth limit reached.')
     return wildcard_text
 
 

@@ -5,7 +5,10 @@ from ast import literal_eval
 from pathlib import Path
 
 import gradio as gr
-from PIL import Image
+from PIL import Image, PngImagePlugin
+
+PngImagePlugin.MAX_TEXT_CHUNK = 131072
+PngImagePlugin.MAX_TEXT_MEMORY = 1048576
 
 import fooocus_version
 import modules.config
@@ -17,16 +20,37 @@ from modules.flags import SAMPLERS, CIVITAI_NO_KARRAS
 from modules.hash_cache import sha256_from_cache
 from modules.util import quote, unquote, extract_styles_from_prompt, is_json, get_file_from_folder_list
 
-re_param_code = r'\s*(\w[\w \-/]+):\s*("(?:\\.|[^\\"])+"|[^,]*)(?:,|$)'
+re_param_code = r'(?:^|,)\s*(\w[\w \-/]{0,63}):\s*("(?:\\.|[^\\"])*"|[^,]*)'
 re_param = re.compile(re_param_code)
 re_imagesize = re.compile(r"^(\d+)x(\d+)$")
+MAX_METADATA_LENGTH = 65536
+
+
+def _safe_literal_eval(raw_value, *, max_len: int = 4096, max_depth: int = 4):
+    if not isinstance(raw_value, str):
+        return raw_value
+    if len(raw_value) > max_len:
+        raise ValueError('Metadata literal exceeds maximum allowed length')
+    depth = 0
+    for ch in raw_value:
+        if ch in '([{':
+            depth += 1
+            if depth > max_depth:
+                raise ValueError('Metadata literal exceeds maximum nesting depth')
+        elif ch in ')]}':
+            depth = max(0, depth - 1)
+    return literal_eval(raw_value)
 
 
 def load_parameter_button_click(raw_metadata: dict | str, is_generating: bool, inpaint_mode: str):
     loaded_parameter_dict = raw_metadata
     if isinstance(raw_metadata, str):
-        loaded_parameter_dict = json.loads(raw_metadata)
-    assert isinstance(loaded_parameter_dict, dict)
+        if len(raw_metadata) > MAX_METADATA_LENGTH:
+            loaded_parameter_dict = {}
+        else:
+            loaded_parameter_dict = json.loads(raw_metadata)
+    if not isinstance(loaded_parameter_dict, dict):
+        loaded_parameter_dict = {}
 
     results = [len(loaded_parameter_dict) > 0]
 
@@ -103,7 +127,7 @@ def get_str(key: str, fallback: str | None, source_dict: dict, results: list, de
 def get_list(key: str, fallback: str | None, source_dict: dict, results: list, default=None):
     try:
         h = source_dict.get(key, source_dict.get(fallback, default))
-        h = literal_eval(h)
+        h = _safe_literal_eval(h)
         assert isinstance(h, list)
         results.append(h)
     except:
@@ -150,7 +174,7 @@ def get_steps(key: str, fallback: str | None, source_dict: dict, results: list, 
 def get_resolution(key: str, fallback: str | None, source_dict: dict, results: list, default=None):
     try:
         h = source_dict.get(key, source_dict.get(fallback, default))
-        width, height = literal_eval(h)
+        width, height = _safe_literal_eval(h)
         formatted = modules.config.add_ratio(f'{width}*{height}')
         if formatted in modules.config.available_aspect_ratios_labels:
             results.append(formatted)
@@ -211,7 +235,7 @@ def get_inpaint_method(key: str, fallback: str | None, source_dict: dict, result
 def get_adm_guidance(key: str, fallback: str | None, source_dict: dict, results: list, default=None):
     try:
         h = source_dict.get(key, source_dict.get(fallback, default))
-        p, n, e = literal_eval(h)
+        p, n, e = _safe_literal_eval(h)
         results.append(float(p))
         results.append(float(n))
         results.append(float(e))
@@ -224,7 +248,7 @@ def get_adm_guidance(key: str, fallback: str | None, source_dict: dict, results:
 def get_freeu(key: str, fallback: str | None, source_dict: dict, results: list, default=None):
     try:
         h = source_dict.get(key, source_dict.get(fallback, default))
-        b1, b2, s1, s2 = literal_eval(h)
+        b1, b2, s1, s2 = _safe_literal_eval(h)
         results.append(True)
         results.append(float(b1))
         results.append(float(b2))
@@ -391,7 +415,7 @@ class A1111MetadataParser(MetadataParser):
         done_with_prompt = False
 
         *lines, lastline = metadata.strip().split("\n")
-        if len(re_param.findall(lastline)) < 3:
+        if len(lastline) > 16384 or len(re_param.findall(lastline)) < 3:
             lines.append(lastline)
             lastline = ''
 
@@ -626,34 +650,52 @@ def get_metadata_parser(metadata_scheme: MetadataScheme) -> MetadataParser:
             raise NotImplementedError
 
 
-MAX_METADATA_LENGTH = 65536
+def _normalize_metadata_field(val):
+    if isinstance(val, (bytes, bytearray)):
+        if len(val) > MAX_METADATA_LENGTH:
+            return None, True
+        raw = bytes(val)
+        for prefix in (b'ASCII\x00\x00\x00', b'UNICODE\x00'):
+            if raw.startswith(prefix):
+                raw = raw[len(prefix):]
+                break
+        return raw.decode('utf-8', errors='ignore').strip('\x00'), False
+    if isinstance(val, str):
+        if len(val) > MAX_METADATA_LENGTH:
+            return None, True
+        return val, False
+    return val, False
 
 
-def read_info_from_image(file) -> tuple[str | None, MetadataScheme | None]:
-    items = (file.info or {}).copy()
+def read_info_from_image(file) -> tuple[str | dict | None, MetadataScheme | None]:
+    if file is None:
+        return None, None
+
+    items = (getattr(file, 'info', None) or {}).copy()
 
     parameters = items.pop('parameters', None)
     metadata_scheme = items.pop('fooocus_scheme', None)
     exif = items.pop('exif', None)
 
-    if isinstance(parameters, str) and len(parameters) > MAX_METADATA_LENGTH:
-        print(f'[Security] Ignored oversized image metadata ({len(parameters)} bytes)')
+    parameters, oversized = _normalize_metadata_field(parameters)
+    if oversized:
+        print('[Security] Ignored oversized image metadata')
         return None, None
+    metadata_scheme, _ = _normalize_metadata_field(metadata_scheme)
 
     if parameters is not None and is_json(parameters):
         parameters = json.loads(parameters)
     elif exif is not None:
         exif = file.getexif()
         # 0x9286 = UserComment
-        parameters = exif.get(0x9286, None)
-        # 0x927C = MakerNote
-        metadata_scheme = exif.get(0x927C, None)
-
-        if isinstance(parameters, str) and len(parameters) > MAX_METADATA_LENGTH:
-            print(f'[Security] Ignored oversized EXIF metadata ({len(parameters)} bytes)')
+        parameters, oversized = _normalize_metadata_field(exif.get(0x9286, None))
+        if oversized:
+            print('[Security] Ignored oversized EXIF metadata')
             return None, None
+        # 0x927C = MakerNote
+        metadata_scheme, _ = _normalize_metadata_field(exif.get(0x927C, None))
 
-        if is_json(parameters):
+        if isinstance(parameters, str) and is_json(parameters):
             parameters = json.loads(parameters)
 
     try:
