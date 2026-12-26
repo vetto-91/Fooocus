@@ -12,6 +12,7 @@ import modules.html
 import modules.async_worker as worker
 import modules.constants as constants
 import modules.flags as flags
+import modules.model_manager as model_manager
 import modules.style_sorter as style_sorter
 import modules.meta_parser
 import args_manager
@@ -658,7 +659,13 @@ with shared.gradio_root:
             with gr.Tab(label='Models'):
                 with gr.Group():
                     with gr.Row():
-                        base_model = gr.Dropdown(label='Base Model (SDXL only)', choices=modules.config.model_filenames, value=modules.config.default_base_model_name, show_label=True)
+                        initial_base_choices = list(modules.config.model_filenames) or [modules.config.default_base_model_name]
+                        if (
+                            modules.config.default_base_model_name not in initial_base_choices
+                            and model_manager.is_known_downloadable(modules.config.default_base_model_name, 'checkpoint')
+                        ):
+                            initial_base_choices.append(modules.config.default_base_model_name)
+                        base_model = gr.Dropdown(label='Base Model (SDXL only)', choices=initial_base_choices, value=modules.config.default_base_model_name, show_label=True)
                         refiner_model = gr.Dropdown(label='Refiner (SDXL or SD 1.5)', choices=['None'] + modules.config.model_filenames, value=modules.config.default_refiner_model_name, show_label=True)
 
                     refiner_switch = gr.Slider(label='Refiner Switch At', minimum=0.1, maximum=1.0, step=0.0001,
@@ -689,6 +696,30 @@ with shared.gradio_root:
 
                 with gr.Row():
                     refresh_files = gr.Button(value='\U0001f504 Refresh All Files', variant='secondary', elem_classes='refresh_button')
+
+                with gr.Accordion(label='Manage Disk Space / Delete Models', open=False):
+                    initial_storage_md, initial_model_choices = model_manager.get_model_choices_and_summary()
+                    storage_info_md = gr.Markdown(value=initial_storage_md)
+                    models_to_delete = gr.CheckboxGroup(
+                        label='Modelli installati sul server (ordinati per dimensione)',
+                        choices=initial_model_choices,
+                        value=[],
+                        show_select_all=True,
+                    )
+                    confirm_delete_models = gr.Checkbox(
+                        label='Confermo l\'eliminazione dal disco dei modelli selezionati',
+                        value=False,
+                    )
+                    with gr.Row():
+                        refresh_storage_btn = gr.Button(
+                            value='\U0001f504 Aggiorna Lista Spazio',
+                            variant='secondary',
+                        )
+                        delete_models_btn = gr.Button(
+                            value='\U0001f5d1\ufe0f Elimina Modelli Selezionati',
+                            variant='stop',
+                        )
+                    delete_models_status = gr.Markdown(value='')
             with gr.Tab(label='Advanced'):
                 guidance_scale = gr.Slider(label='Guidance Scale', minimum=1.0, maximum=30.0, step=0.01,
                                            value=modules.config.default_cfg_scale,
@@ -872,9 +903,14 @@ with shared.gradio_root:
                 dev_mode.change(dev_mode_checked, inputs=[dev_mode], outputs=[dev_tools],
                                 queue=False, show_progress=False)
 
+                def refresh_storage_panel():
+                    summary_md, choices = model_manager.get_model_choices_and_summary()
+                    return gr.update(value=summary_md), gr.update(choices=choices, value=[])
+
                 def refresh_files_clicked():
                     modules.config.update_files()
-                    results = [gr.update(choices=modules.config.model_filenames)]
+                    base_choices = modules.config.model_filenames or [modules.config.default_base_model_name]
+                    results = [gr.update(choices=base_choices)]
                     results += [gr.update(choices=['None'] + modules.config.model_filenames)]
                     results += [gr.update(choices=[flags.default_vae] + modules.config.vae_filenames)]
                     if not args_manager.args.disable_preset_selection:
@@ -882,15 +918,98 @@ with shared.gradio_root:
                     for i in range(modules.config.default_max_lora_number):
                         results += [gr.update(interactive=True),
                                     gr.update(choices=['None'] + modules.config.lora_filenames), gr.update()]
+                    summary_md, model_choices = model_manager.get_model_choices_and_summary()
+                    results += [gr.update(value=summary_md), gr.update(choices=model_choices, value=[])]
                     return results
 
                 refresh_files_output = [base_model, refiner_model, vae_name]
                 if not args_manager.args.disable_preset_selection:
                     refresh_files_output += [preset_selection]
-                refresh_files.click(refresh_files_clicked, [], refresh_files_output + lora_ctrls,
+                refresh_files.click(refresh_files_clicked, [], refresh_files_output + lora_ctrls + [storage_info_md, models_to_delete],
                                     queue=False, show_progress=False)
 
+                refresh_storage_btn.click(
+                    lambda: (*refresh_storage_panel(), gr.update(value='')),
+                    inputs=[],
+                    outputs=[storage_info_md, models_to_delete, delete_models_status],
+                    queue=False,
+                    show_progress=False,
+                )
+
+                shared.gradio_root.load(
+                    refresh_storage_panel,
+                    outputs=[storage_info_md, models_to_delete],
+                    queue=False,
+                    show_progress=False,
+                )
+
         state_is_generating = gr.State(False)
+
+        lora_model_dropdowns = [lora_ctrls[i * 3 + 1] for i in range(modules.config.default_max_lora_number)]
+
+        def delete_models_clicked(selected_keys, confirmed, is_generating, cur_base, cur_refiner, cur_vae, *cur_loras):
+            ok, status_md, _freed = model_manager.delete_selected_models(
+                selected_keys, confirmed, is_generating=is_generating
+            )
+            summary_md, model_choices = model_manager.get_model_choices_and_summary()
+            if not ok:
+                return [
+                    gr.update(value=summary_md),
+                    gr.update(choices=model_choices),
+                    gr.update(),
+                    gr.update(value=status_md),
+                    gr.update(),
+                    gr.update(),
+                    gr.update(),
+                ] + [gr.update() for _ in lora_model_dropdowns]
+
+            installed_models = list(modules.config.model_filenames)
+            if installed_models:
+                if cur_base in installed_models:
+                    new_base = cur_base
+                elif modules.config.default_base_model_name in installed_models:
+                    new_base = modules.config.default_base_model_name
+                else:
+                    new_base = installed_models[0]
+                base_upd = gr.update(choices=installed_models, value=new_base)
+            else:
+                if isinstance(cur_base, str) and cur_base and cur_base != 'None' and model_manager.is_known_downloadable(cur_base, 'checkpoint'):
+                    fallback_base = cur_base
+                else:
+                    fallback_base = modules.config.default_base_model_name
+                base_upd = gr.update(choices=[fallback_base], value=fallback_base)
+
+            ref_choices = ['None'] + installed_models
+            new_ref = cur_refiner if cur_refiner in ref_choices else 'None'
+            ref_upd = gr.update(choices=ref_choices, value=new_ref)
+
+            vae_choices = [flags.default_vae] + list(modules.config.vae_filenames)
+            new_vae = cur_vae if cur_vae in vae_choices else flags.default_vae
+            vae_upd = gr.update(choices=vae_choices, value=new_vae)
+
+            lora_choices = ['None'] + list(modules.config.lora_filenames)
+            lora_upds = [
+                gr.update(choices=lora_choices, value=(val if val in lora_choices else 'None'))
+                for val in cur_loras
+            ]
+
+            return [
+                gr.update(value=summary_md),
+                gr.update(choices=model_choices, value=[]),
+                gr.update(value=False),
+                gr.update(value=status_md),
+                base_upd,
+                ref_upd,
+                vae_upd,
+            ] + lora_upds
+
+        delete_models_btn.click(
+            delete_models_clicked,
+            inputs=[models_to_delete, confirm_delete_models, state_is_generating, base_model, refiner_model, vae_name] + lora_model_dropdowns,
+            outputs=[storage_info_md, models_to_delete, confirm_delete_models, delete_models_status, base_model, refiner_model, vae_name] + lora_model_dropdowns,
+            queue=False,
+            show_progress=True,
+        )
 
         load_data_outputs = [advanced_checkbox, image_number, prompt, negative_prompt, style_selections,
                              performance_selection, overwrite_step, overwrite_switch, aspect_ratios_selection,
@@ -919,6 +1038,7 @@ with shared.gradio_root:
                 preset_prepared['base_model'], preset_prepared['checkpoint_downloads'] = launch.download_models(
                     default_model, previous_default_models, checkpoint_downloads, embeddings_downloads, lora_downloads,
                     vae_downloads)
+                modules.config.update_files()
 
                 if 'prompt' in preset_prepared and preset_prepared.get('prompt') == '':
                     del preset_prepared['prompt']
@@ -942,7 +1062,8 @@ with shared.gradio_root:
             preset_selection.change(preset_selection_change, inputs=[preset_selection, state_is_generating, inpaint_mode], outputs=load_data_outputs, queue=False, show_progress=True) \
                 .then(fn=style_sorter.sort_styles, inputs=style_selections, outputs=style_selections, queue=False, show_progress=False) \
                 .then(lambda: None, js='()=>{if(typeof refresh_style_localization==="function"){refresh_style_localization();}}') \
-                .then(inpaint_engine_state_change, inputs=[inpaint_engine_state] + enhance_inpaint_mode_ctrls, outputs=enhance_inpaint_engine_ctrls, queue=False, show_progress=False)
+                .then(inpaint_engine_state_change, inputs=[inpaint_engine_state] + enhance_inpaint_mode_ctrls, outputs=enhance_inpaint_engine_ctrls, queue=False, show_progress=False) \
+                .then(fn=refresh_storage_panel, outputs=[storage_info_md, models_to_delete], queue=False, show_progress=False)
 
         performance_selection.change(lambda x: [gr.update(interactive=not flags.Performance.has_restricted_features(x))] * 11 +
                                                [gr.update(visible=not flags.Performance.has_restricted_features(x))] * 1 +
@@ -1045,6 +1166,20 @@ with shared.gradio_root:
         metadata_import_button.click(trigger_metadata_import, inputs=[metadata_input_image, state_is_generating], outputs=load_data_outputs, queue=False, show_progress=True) \
             .then(style_sorter.sort_styles, inputs=style_selections, outputs=style_selections, queue=False, show_progress=False)
 
+        def refresh_post_generation():
+            summary_md, choices = model_manager.get_model_choices_and_summary()
+            base_choices = list(modules.config.model_filenames) or [modules.config.default_base_model_name]
+            ref_choices = ['None'] + list(modules.config.model_filenames)
+            vae_choices = [flags.default_vae] + list(modules.config.vae_filenames)
+            lora_choices = ['None'] + list(modules.config.lora_filenames)
+            return [
+                gr.update(value=summary_md),
+                gr.update(choices=choices, value=[]),
+                gr.update(choices=base_choices),
+                gr.update(choices=ref_choices),
+                gr.update(choices=vae_choices),
+            ] + [gr.update(choices=lora_choices) for _ in lora_model_dropdowns]
+
         generate_button.click(lambda: (gr.update(visible=True, interactive=True), gr.update(visible=True, interactive=True), gr.update(visible=False, interactive=False), [], True),
                               outputs=[stop_button, skip_button, generate_button, gallery, state_is_generating]) \
             .then(fn=refresh_seed, inputs=[seed_random, image_seed], outputs=image_seed) \
@@ -1053,6 +1188,7 @@ with shared.gradio_root:
             .then(lambda: (gr.update(visible=True, interactive=True), gr.update(visible=False, interactive=False), gr.update(visible=False, interactive=False), False),
                   outputs=[generate_button, stop_button, skip_button, state_is_generating]) \
             .then(fn=update_history_link, outputs=history_link) \
+            .then(fn=refresh_post_generation, outputs=[storage_info_md, models_to_delete, base_model, refiner_model, vae_name] + lora_model_dropdowns, queue=False, show_progress=False) \
             .then(fn=lambda: None, js='()=>{if(typeof playNotification==="function"){playNotification();}}').then(fn=lambda: None, js='()=>{if(typeof refresh_grid_delayed==="function"){refresh_grid_delayed();}}')
 
         reset_button.click(lambda: [worker.AsyncTask(args=[]), False, gr.update(visible=True, interactive=True)] +

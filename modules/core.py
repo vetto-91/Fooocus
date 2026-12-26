@@ -20,7 +20,9 @@ from ldm_patched.modules.sample import prepare_mask
 from modules.lora import match_lora
 from modules.util import get_file_from_folder_list
 from ldm_patched.modules.lora import model_lora_keys_unet, model_lora_keys_clip
+import modules.config
 from modules.config import path_embeddings
+from modules.model_manager import ensure_model_available
 from ldm_patched.contrib.external_model_advanced import ModelSamplingDiscrete, ModelSamplingContinuousEDM
 
 opEmptyLatentImage = EmptyLatentImage()
@@ -94,6 +96,9 @@ class StableDiffusionModel:
                 except ValueError as e:
                     print(f'Blocked invalid LoRA path: {e}')
                     continue
+
+            if not os.path.exists(lora_filename):
+                ensure_model_available(filename, 'lora')
 
             if not os.path.exists(lora_filename):
                 print(f'Lora file not found: {lora_filename}')

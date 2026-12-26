@@ -135,6 +135,106 @@ def test_dynamic_import_namespace_guard():
         pass
 
 
+def test_model_manager_storage_and_redownload():
+    with tempfile.TemporaryDirectory() as tmp_cfg, tempfile.TemporaryDirectory() as tmp_models, tempfile.TemporaryDirectory() as outside_dir:
+        os.environ.setdefault("config_path", os.path.join(tmp_cfg, "config.txt"))
+        os.environ.setdefault("config_example_path", os.path.join(tmp_cfg, "config_tutorial.txt"))
+
+        import modules.config as cfg
+        import modules.model_manager as mm
+
+        orig_ckpts = cfg.paths_checkpoints
+        orig_loras = cfg.paths_loras
+        ckpt_dir = os.path.join(tmp_models, "checkpoints")
+        lora_dir = os.path.join(tmp_models, "loras")
+        os.makedirs(ckpt_dir, exist_ok=True)
+        os.makedirs(lora_dir, exist_ok=True)
+
+        try:
+            cfg.paths_checkpoints = [ckpt_dir]
+            cfg.paths_loras = [lora_dir]
+
+            # 1. Verify known preset & built-in download URLs (both new and legacy models)
+            known = mm.get_known_download_urls()
+            for expected_ckpt in (
+                "Juggernaut-XI-byRunDiffusion.safetensors",
+                "RealVisXL_V5.0_fp16.safetensors",
+                "animagine-xl-4.0.safetensors",
+                "juggernautXL_v8Rundiffusion.safetensors",
+            ):
+                assert expected_ckpt in known["checkpoint"], f"Missing preset URL for {expected_ckpt}"
+                assert mm.is_known_downloadable(expected_ckpt, "checkpoint") is True
+
+            assert mm.is_known_downloadable("sdxl_lightning_4step_lora.safetensors", "lora") is True
+            assert mm.is_known_downloadable("custom_private_model.safetensors", "checkpoint") is False
+
+            # 2. Create fake models + symlink escape attempt
+            big_ckpt = os.path.join(ckpt_dir, "Juggernaut-XI-byRunDiffusion.safetensors")
+            small_lora = os.path.join(lora_dir, "custom_lora.safetensors")
+            outside_file = os.path.join(outside_dir, "outside.safetensors")
+            with open(big_ckpt, "wb") as f:
+                f.write(b"A" * 4096)
+            with open(small_lora, "wb") as f:
+                f.write(b"B" * 1024)
+            with open(outside_file, "wb") as f:
+                f.write(b"S" * 2048)
+            os.symlink(outside_file, os.path.join(ckpt_dir, "escape_link.safetensors"))
+
+            items = mm.list_installed_models()
+            listed_names = [os.path.basename(i["real_path"]) for i in items]
+            assert "Juggernaut-XI-byRunDiffusion.safetensors" in listed_names
+            assert "custom_lora.safetensors" in listed_names
+            assert "escape_link.safetensors" not in listed_names
+            assert "outside.safetensors" not in listed_names
+            # Sorted largest-first
+            ckpt_idx = listed_names.index("Juggernaut-XI-byRunDiffusion.safetensors")
+            lora_idx = listed_names.index("custom_lora.safetensors")
+            assert ckpt_idx < lora_idx
+
+            # 3. Block deletion while generating or without confirmation
+            ckpt_key = next(i["key"] for i in items if i["rel_path"] == "Juggernaut-XI-byRunDiffusion.safetensors")
+            ok, _msg, freed = mm.delete_selected_models([ckpt_key], confirmed=True, is_generating=True)
+            assert ok is False and freed == 0 and os.path.isfile(big_ckpt)
+
+            ok, _msg, freed = mm.delete_selected_models([ckpt_key], confirmed=False, is_generating=False)
+            assert ok is False and freed == 0 and os.path.isfile(big_ckpt)
+
+            # 4. Block path traversal & symlink keys
+            ok, _msg, freed = mm.delete_selected_models(
+                ["checkpoint::0::../../outside.safetensors", "checkpoint::0::escape_link.safetensors"],
+                confirmed=True,
+                is_generating=False,
+            )
+            assert ok is False and freed == 0 and os.path.isfile(outside_file)
+
+            # 5. Valid deletion frees exact bytes
+            ok, _msg, freed = mm.delete_selected_models([ckpt_key], confirmed=True, is_generating=False)
+            assert ok is True and freed == 4096 and not os.path.exists(big_ckpt)
+
+            # 6. On-demand auto-redownload invokes loader with matching preset URL when missing
+            redownload_calls = []
+
+            def _fake_downloader(url, model_dir, file_name=None, **kwargs):
+                redownload_calls.append((url, model_dir, file_name))
+                restored = os.path.join(model_dir, file_name)
+                with open(restored, "wb") as fp:
+                    fp.write(b"R" * 512)
+                return restored
+
+            orig_loader = mm.load_file_from_url
+            mm.load_file_from_url = _fake_downloader
+            try:
+                restored_path = mm.ensure_model_available("Juggernaut-XI-byRunDiffusion.safetensors", "checkpoint")
+                assert restored_path == big_ckpt and os.path.isfile(big_ckpt)
+                assert len(redownload_calls) == 1
+                assert "Juggernaut-XI-byRunDiffusion.safetensors" in redownload_calls[0][0]
+            finally:
+                mm.load_file_from_url = orig_loader
+        finally:
+            cfg.paths_checkpoints = orig_ckpts
+            cfg.paths_loras = orig_loras
+
+
 if __name__ == "__main__":
     test_model_loader_security()
     test_path_traversal_guard()
@@ -144,4 +244,5 @@ if __name__ == "__main__":
     test_symlink_escape_blocked_in_folder_scan()
     test_protected_dir_deletion_guard()
     test_dynamic_import_namespace_guard()
+    test_model_manager_storage_and_redownload()
     print("ALL SMOKE CHECKS PASSED")

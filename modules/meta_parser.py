@@ -9,6 +9,8 @@ from PIL import Image
 
 import fooocus_version
 import modules.config
+import modules.flags
+import modules.model_manager
 import modules.sdxl_styles
 from modules.flags import MetadataScheme, Performance, Steps
 from modules.flags import SAMPLERS, CIVITAI_NO_KARRAS
@@ -42,12 +44,13 @@ def load_parameter_button_click(raw_metadata: dict | str, is_generating: bool, i
     get_str('refiner_swap_method', 'Refiner Swap Method', loaded_parameter_dict, results)
     get_number('adaptive_cfg', 'CFG Mimicking from TSNR', loaded_parameter_dict, results)
     get_number('clip_skip', 'CLIP Skip', loaded_parameter_dict, results, cast_type=int)
-    get_str('base_model', 'Base Model', loaded_parameter_dict, results)
-    get_str('refiner_model', 'Refiner Model', loaded_parameter_dict, results)
+    base_choices = list(modules.config.model_filenames) or [modules.config.default_base_model_name]
+    get_choice_dropdown('base_model', 'Base Model', loaded_parameter_dict, results, base_choices, category='checkpoint')
+    get_choice_dropdown('refiner_model', 'Refiner Model', loaded_parameter_dict, results, ['None'] + list(modules.config.model_filenames), category='checkpoint')
     get_number('refiner_switch', 'Refiner Switch', loaded_parameter_dict, results)
     get_str('sampler', 'Sampler', loaded_parameter_dict, results)
     get_str('scheduler', 'Scheduler', loaded_parameter_dict, results)
-    get_str('vae', 'VAE', loaded_parameter_dict, results)
+    get_choice_dropdown('vae', 'VAE', loaded_parameter_dict, results, [modules.flags.default_vae] + list(modules.config.vae_filenames), category='vae')
     get_seed('seed', 'Seed', loaded_parameter_dict, results)
     get_inpaint_engine_version('inpaint_engine_version', 'Inpaint Engine Version', loaded_parameter_dict, results, inpaint_mode)
     get_inpaint_method('inpaint_method', 'Inpaint Mode', loaded_parameter_dict, results)
@@ -71,6 +74,19 @@ def load_parameter_button_click(raw_metadata: dict | str, is_generating: bool, i
         get_lora(f'lora_combined_{i + 1}', f'LoRA {i + 1}', loaded_parameter_dict, results, performance_filename)
 
     return results
+
+
+def get_choice_dropdown(key: str, fallback: str | None, source_dict: dict, results: list, choices: list[str], category: str) -> str | None:
+    updated_choices = list(choices)
+    raw_val = source_dict.get(key, source_dict.get(fallback, None))
+    if isinstance(raw_val, str) and raw_val != '':
+        if raw_val not in updated_choices and modules.model_manager.is_known_downloadable(raw_val, category):
+            updated_choices.append(raw_val)
+        if raw_val in updated_choices:
+            results.append(gr.update(value=raw_val, choices=updated_choices))
+            return raw_val
+    results.append(gr.update(choices=updated_choices))
+    return None
 
 
 def get_str(key: str, fallback: str | None, source_dict: dict, results: list, default=None) -> str | None:
@@ -223,6 +239,7 @@ def get_freeu(key: str, fallback: str | None, source_dict: dict, results: list, 
 
 
 def get_lora(key: str, fallback: str | None, source_dict: dict, results: list, performance_filename: str | None):
+    lora_choices = ['None'] + list(modules.config.lora_filenames)
     try:
         split_data = source_dict.get(key, source_dict.get(fallback)).split(' : ')
         enabled = True
@@ -238,12 +255,16 @@ def get_lora(key: str, fallback: str | None, source_dict: dict, results: list, p
             raise Exception
 
         weight = float(weight)
+        if name not in lora_choices and modules.model_manager.is_known_downloadable(name, 'lora'):
+            lora_choices.append(name)
+        if name not in lora_choices:
+            name = 'None'
         results.append(enabled)
-        results.append(name)
+        results.append(gr.update(value=name, choices=lora_choices))
         results.append(weight)
     except:
         results.append(True)
-        results.append('None')
+        results.append(gr.update(value='None', choices=lora_choices))
         results.append(1)
 
 

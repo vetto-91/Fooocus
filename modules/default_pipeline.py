@@ -11,6 +11,7 @@ import extras.vae_interpose as vae_interpose
 from extras.expansion import FooocusExpansion
 
 from ldm_patched.modules.model_base import SDXL, SDXLRefiner
+from modules.model_manager import ensure_model_available
 from modules.sample_hijack import clip_separate
 from modules.util import get_file_from_folder_list, get_enabled_loras
 
@@ -62,13 +63,18 @@ def assert_model_integrity():
 def refresh_base_model(name, vae_name=None):
     global model_base
 
+    if not name or name == 'None':
+        name = modules.config.default_base_model_name
+
+    ensure_model_available(name, 'checkpoint')
     filename = get_file_from_folder_list(name, modules.config.paths_checkpoints)
 
     vae_filename = None
     if vae_name is not None and vae_name != modules.flags.default_vae:
+        ensure_model_available(vae_name, 'vae')
         vae_filename = get_file_from_folder_list(vae_name, modules.config.path_vae)
 
-    if model_base.filename == filename and model_base.vae_filename == vae_filename:
+    if model_base.filename == filename and model_base.vae_filename == vae_filename and os.path.isfile(filename):
         return
 
     model_base = core.load_model(filename, vae_filename)
@@ -82,16 +88,19 @@ def refresh_base_model(name, vae_name=None):
 def refresh_refiner_model(name):
     global model_refiner
 
+    if not name or name == 'None':
+        if model_refiner.filename is not None:
+            model_refiner = core.StableDiffusionModel()
+            print(f'Refiner unloaded.')
+        return
+
+    ensure_model_available(name, 'checkpoint')
     filename = get_file_from_folder_list(name, modules.config.paths_checkpoints)
 
-    if model_refiner.filename == filename:
+    if model_refiner.filename == filename and os.path.isfile(filename):
         return
 
     model_refiner = core.StableDiffusionModel()
-
-    if name == 'None':
-        print(f'Refiner unloaded.')
-        return
 
     model_refiner = core.load_model(filename)
     print(f'Refiner model loaded: {model_refiner.filename}')
