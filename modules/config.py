@@ -106,7 +106,10 @@ def get_presets():
         print('No presets found.')
         return presets
 
-    return presets + [f[:f.index(".json")] for f in os.listdir(preset_folder) if f.endswith('.json')]
+    names = [f[:f.index(".json")] for f in os.listdir(preset_folder) if f.endswith('.json')]
+    modern = sorted(n for n in names if not n.startswith('legacy_'))
+    legacy = sorted(n for n in names if n.startswith('legacy_'))
+    return presets + modern + legacy
 
 def update_presets():
     global available_presets

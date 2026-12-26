@@ -2,7 +2,13 @@
 !anime.json
 !default.json
 !lcm.json
-!playground_v2.5.json
-!pony_v6.json
+!lightning.json
 !realistic.json
-!sai.json
+!legacy_anime.json
+!legacy_default.json
+!legacy_lcm.json
+!legacy_lightning.json
+!legacy_playground_v2.5.json
+!legacy_pony_v6.json
+!legacy_realistic.json
+!legacy_sai.json
