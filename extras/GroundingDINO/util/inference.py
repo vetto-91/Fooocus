@@ -1,4 +1,6 @@
 import argparse
+import functools
+import inspect
 from typing import Tuple, List
 
 import ldm_patched.modules.model_management as model_management
@@ -9,13 +11,31 @@ from modules.model_loader import load_file_from_url
 import numpy as np
 import supervision as sv
 import torch
+import transformers
 from transformers import PreTrainedModel
 from transformers.utils import ModelOutput
-from groundingdino.util.inference import Model
-from groundingdino.util.inference import load_model, preprocess_caption, get_phrases_from_posmap
 
 
 def _ensure_transformers5_compat():
+    if not hasattr(transformers, "RobertaTokenizerFast") and hasattr(transformers, "RobertaTokenizer"):
+        transformers.RobertaTokenizerFast = transformers.RobertaTokenizer
+
+    try:
+        from transformers.models.bert.modeling_bert import BertEmbeddings
+        sig = inspect.signature(BertEmbeddings.forward)
+        if "past_key_values_length" not in sig.parameters and "cache_length" in sig.parameters:
+            orig_bert_emb_forward = BertEmbeddings.forward
+
+            @functools.wraps(orig_bert_emb_forward)
+            def _compat_bert_emb_forward(self, *args, past_key_values_length=0, **kwargs):
+                if "cache_length" not in kwargs:
+                    kwargs["cache_length"] = past_key_values_length
+                return orig_bert_emb_forward(self, *args, **kwargs)
+
+            BertEmbeddings.forward = _compat_bert_emb_forward
+    except Exception:
+        pass
+
     if not hasattr(ModelOutput, "past_key_values"):
         ModelOutput.past_key_values = property(lambda self: self.get("cache", self.get("past_key_values")))
 
@@ -78,6 +98,9 @@ def _ensure_transformers5_compat():
 
 
 _ensure_transformers5_compat()
+
+from groundingdino.util.inference import Model
+from groundingdino.util.inference import load_model, preprocess_caption, get_phrases_from_posmap
 
 
 class GroundingDinoModel(Model):

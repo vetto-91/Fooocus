@@ -49,7 +49,8 @@ class StableDiffusionSafetyChecker(PreTrainedModel):
 
     @torch.no_grad()
     def forward(self, clip_input, images):
-        pooled_output = self.vision_model(clip_input)[1]  # pooled_output
+        vision_out = self.vision_model(clip_input)
+        pooled_output = vision_out.pooler_output if hasattr(vision_out, "pooler_output") else vision_out[1]
         image_embeds = self.visual_projection(pooled_output)
 
         # we always cast to float32 as this does not cause significant overhead and is compatible with bfloat16
@@ -101,7 +102,8 @@ class StableDiffusionSafetyChecker(PreTrainedModel):
 
     @torch.no_grad()
     def forward_onnx(self, clip_input: torch.Tensor, images: torch.Tensor):
-        pooled_output = self.vision_model(clip_input)[1]  # pooled_output
+        vision_out = self.vision_model(clip_input)
+        pooled_output = vision_out.pooler_output if hasattr(vision_out, "pooler_output") else vision_out[1]
         image_embeds = self.visual_projection(pooled_output)
 
         special_cos_dist = cosine_distance(image_embeds, self.special_care_embeds)

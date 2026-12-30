@@ -305,6 +305,21 @@ def test_prompt_arrays_and_redos_guards():
     assert parsed["Steps"] == "30" and parsed["Size"] == "1152x896"
 
 
+def test_transformers5_clip_compat_ast():
+    import ast
+
+    src = open(ROOT / "modules" / "patch_clip.py", encoding="utf-8").read()
+    tree = ast.parse(src)
+    wrapper_cls = next(
+        (n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_CLIPTextModelCompatWrapper"),
+        None,
+    )
+    assert wrapper_cls is not None, "Missing _CLIPTextModelCompatWrapper in modules/patch_clip.py"
+    methods = {n.name for n in wrapper_cls.body if isinstance(n, ast.FunctionDef)}
+    for required in ("__init__", "get_input_embeddings", "set_input_embeddings", "forward"):
+        assert required in methods, f"Missing {required} on _CLIPTextModelCompatWrapper"
+
+
 if __name__ == "__main__":
     test_model_loader_security()
     test_path_traversal_guard()
@@ -316,4 +331,5 @@ if __name__ == "__main__":
     test_dynamic_import_namespace_guard()
     test_model_manager_storage_and_redownload()
     test_prompt_arrays_and_redos_guards()
+    test_transformers5_clip_compat_ast()
     print("ALL SMOKE CHECKS PASSED")

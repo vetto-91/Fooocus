@@ -26,6 +26,36 @@ except ImportError:
     from transformers.modeling_utils import no_init_weights
 
 
+class _CLIPTextModelCompatWrapper(torch.nn.Module):
+    """Preserves Transformers 4 `.text_model` hierarchy, `text_model.*` state_dict keys,
+    and CLIP LoRA key mapping when running on Transformers 5+ (where CLIPTextModel was flattened)."""
+
+    def __init__(self, text_model: CLIPTextModel):
+        super().__init__()
+        self.text_model = text_model
+
+    @property
+    def config(self):
+        return self.text_model.config
+
+    @property
+    def dtype(self):
+        return self.text_model.dtype
+
+    @property
+    def device(self):
+        return self.text_model.device
+
+    def get_input_embeddings(self):
+        return self.text_model.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        return self.text_model.set_input_embeddings(value)
+
+    def forward(self, *args, **kwargs):
+        return self.text_model(*args, **kwargs)
+
+
 def patched_encode_token_weights(self, token_weight_pairs):
     to_encode = list()
     max_token_len = 0
@@ -84,7 +114,8 @@ def patched_SDClipModel__init__(self, max_length=77, freeze=True, layer="last", 
 
     with use_patched_ops(ops.manual_cast):
         with no_init_weights():
-            self.transformer = CLIPTextModel(config)
+            raw_clip = CLIPTextModel(config)
+            self.transformer = raw_clip if hasattr(raw_clip, "text_model") else _CLIPTextModelCompatWrapper(raw_clip)
 
     if dtype is not None:
         self.transformer.to(dtype)
@@ -139,7 +170,7 @@ def patched_SDClipModel_forward(self, tokens):
         if self.layer_norm_hidden_state:
             z = self.transformer.text_model.final_layer_norm(z)
 
-    if hasattr(outputs, "pooler_output"):
+    if hasattr(outputs, "pooler_output") and outputs.pooler_output is not None:
         pooled_output = outputs.pooler_output.float()
     else:
         pooled_output = None
@@ -178,7 +209,7 @@ def patched_ClipVisionModel_encode_image(self, image):
     pixel_values = ldm_patched.modules.clip_vision.clip_preprocess(image.to(self.load_device))
     outputs = self.model(pixel_values=pixel_values, output_hidden_states=True)
 
-    for k in outputs:
+    for k in list(outputs.keys()):
         t = outputs[k]
         if t is not None:
             if k == 'hidden_states':

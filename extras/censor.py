@@ -26,7 +26,17 @@ class Censor:
             safety_checker_model = modules.config.downloading_safety_checker_model()
             self.clip_image_processor = CLIPImageProcessor.from_json_file(preprocessor_config_path)
             clip_config = CLIPConfig.from_json_file(config_path)
-            model = StableDiffusionSafetyChecker.from_pretrained(safety_checker_model, config=clip_config)
+            model = StableDiffusionSafetyChecker(clip_config)
+            sd = torch.load(safety_checker_model, map_location='cpu', weights_only=True)
+            if not hasattr(model.vision_model, 'vision_model'):
+                remapped_sd = {}
+                for k, v in sd.items():
+                    if k.startswith('vision_model.vision_model.'):
+                        remapped_sd['vision_model.' + k[len('vision_model.vision_model.'):]] = v
+                    else:
+                        remapped_sd[k] = v
+                sd = remapped_sd
+            model.load_state_dict(sd, strict=False)
             model.eval()
 
             self.load_device = model_management.text_encoder_device()
